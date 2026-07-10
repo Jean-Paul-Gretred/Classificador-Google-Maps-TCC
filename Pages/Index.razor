@@ -1,0 +1,1235 @@
+﻿@page "/index.html"
+@using System.Text.Json
+@using System.Text.Json.Serialization
+@using System.Linq
+@using System.Diagnostics
+@using System.Text
+@inject IJSRuntime JS
+
+<div class="wrap">
+    <header class="hdr">
+        <div class="title">
+            <strong>Places Sorter</strong>
+            <span class="sub">Resultado da última busca</span>
+        </div>
+        <div class="right">
+            @if (_isRunnerContext && _runnerIsRunning)
+            {
+            <span class="chip busy">Runner: @_runnerCurrentIteration / @_runnerTotalIterations</span>
+            }
+        </div>
+        <div class="right">
+            @if (!_ready)
+            {
+                <span class="chip info">Aguardando busca no popup…</span>
+            }            
+            else if (_calculating)
+            {
+                <span class="chip busy">Calculando… @_progressText</span>
+            }
+            else
+            {
+                <span class="chip ok">@_places.Count lugar(es)</span>
+                <button class="btn" @onclick="Recalcular">Recalcular</button>
+            }
+        </div>
+    </header>
+
+    @if (_error is not null)
+    {
+        <div class="alert">@_error</div>
+    }
+    else if (!_ready)
+    {
+        <div class="empty">Abra o popup, preencha os filtros e clique em <b>Buscar</b>.</div>
+    }
+    else
+    {
+        <div class="summary">
+            <div><b>Consulta:</b> @_textQuery (@_queryType)</div>
+            @if (_originLat.HasValue && _originLng.HasValue)
+            {
+                <div><b>Origem:</b> @_originLat.Value.ToString("0.0000", inv) , @_originLng.Value.ToString("0.0000", inv)</div>
+            }
+            <div><b>Ordenado por:</b> maior nota final</div>
+            <div><b>Modo sentimento:</b> @(_sentimentMode == "api" ? "API (Selenium + Azure)" : "Local (Places + Azure)")</div>
+        </div>
+
+        <div class="cards">
+            @foreach (var p in _places)
+            {
+                <article class="card">
+                    <div class="row1">
+                        <div class="name">
+                            <div class="h5">@p.DisplayName</div>
+                            <div class="addr">@p.FormattedAddress</div>
+                        </div>
+                        <div class="score">
+                            <div class="tag mode">@(_sentimentMode == "api" ? "API" : "Local")</div>
+                            <div class="final">@p.FinalScore.ToString("0.00", inv)</div>
+                        </div>
+                    </div>
+
+                    <div class="facts">
+                        <span class="fact">
+                            <span class="k">Distância:</span>
+                            <span class="v">@FormatKm(p.DistanceMeters)</span>
+                        </span>
+                        <span class="fact">
+                            <span class="k">Sentimento:</span>
+                            <span class="v">@((p.SentimentScore is null ? "—" : $"{p.SentimentScore!.Value.ToString("0.00", inv)}"))</span>
+                        </span>
+                        <span class="fact">
+                            <span class="k">Google:</span>
+                            <span class="v">@((p.Rating is null ? "—" : $"{p.Rating!.Value.ToString("0.0", inv)}★"))</span>
+                        </span>
+                        <span class="fact">
+                            <span class="k">Reviews:</span>
+                            <span class="v">@p.UserRatingCount</span>
+                        </span>
+                        <span class="fact">
+                            <span class="k">Preço:</span>
+                            <span class="v">@PriceToDollars(p.PriceLevel)</span>
+                        </span>
+                        <span class="fact">
+                            <span class="k">Tipo:</span>
+                            <span class="v">@_queryType</span>
+                        </span>
+                    </div>
+
+                    <div class="actions">
+                        <a class="btn" href="@($"https://www.google.com/maps/place/?q=place_id:{p.Id}&hl=pt-BR")" target="_blank" rel="noopener">Abrir no Maps</a>
+                        <button class="btn" @onclick="() => ToggleDetails(p)">@((p.ShowDetails) ? "Ocultar detalhes" : "Detalhes")</button>
+                    </div>
+
+                    @if (p.ShowDetails)
+                    {
+                        <div class="details">
+                            @if (_sentimentMode == "localAzure" && p.LocalReviews is { Count: > 0 })
+                            {
+                                <div class="h6">Reviews analisados (15 máx.)</div>
+                                <ul class="reviewList">
+                                    @foreach (var rv in p.LocalReviews!)
+                                    {
+                                        <li>
+                                            @if (rv.Rating is not null)
+                                            {
+                                                <b>@rv.Rating.Value.ToString("0.0")★</b>
+                                                <span> — </span>
+                     }
+                                            <span>@rv.Text</span>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                            else if (p.DetailsReviews is { Count: > 0 })
+                            {
+                                <div class="h6">Reviews (Google Details — até 5)</div>
+                                <ul class="reviewList">
+                                    @foreach (var rv in p.DetailsReviews!)
+                                    {
+                                        <li>
+                                            @if (rv.Rating is not null)
+                                            {
+                                                <b>@rv.Rating.Value.ToString("0.0")★</b>
+                                                <span> — </span>
+                     }
+                                            <span>@rv.Text</span>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                            else
+                            {
+                                <div class="hint">Sem reviews disponíveis para exibir.</div>
+                            }
+                        </div>
+                    }
+
+                </article>
+            }
+        </div>
+    }
+</div>
+
+<style>
+    :root {
+        --bg: #0b1020;
+        --card: #121933;
+        --muted: #93a2b7;
+        --accent: #2563eb;
+        --ok: #10b981;
+        --busy: #f59e0b;
+        --info: #3b82f6;
+    }
+
+    * {
+        box-sizing: border-box
+    }
+
+    body, html, :host {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+    }
+
+    .wrap {
+        padding: 10px;
+        max-width: 100%;
+        color: #e5e7eb;
+        font-family: ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto;
+    }
+
+    .hdr {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 8px
+    }
+
+    .title {
+        display: flex;
+        flex-direction: column
+    }
+
+        .title .sub {
+            font-size: 12px;
+            color: var(--muted)
+        }
+
+    .right {
+        display: flex;
+        gap: 8px;
+        align-items: center
+    }
+
+    .chip {
+        padding: 4px 8px;
+        border-radius: 999px;
+        font-size: 12px
+    }
+
+        .chip.ok {
+            background: rgba(16,185,129,.15);
+            color: #10b981
+        }
+
+        .chip.busy {
+            background: rgba(245,158,11,.15);
+            color: #f59e0b
+        }
+
+        .chip.info {
+            background: rgba(59,130,246,.15);
+            color: #93c5fd
+        }
+
+    .btn {
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(255,255,255,.08);
+        background: #1a2247;
+        color: #e5e7eb;
+        cursor: pointer
+    }
+
+        .btn:hover {
+            background: #1e2a57
+        }
+
+    .alert {
+        background: #2a1832;
+        color: #fca5a5;
+        border: 1px solid rgba(220,38,38,.35);
+        padding: 10px;
+        border-radius: 8px;
+        margin: 6px 0
+    }
+
+    .empty {
+        opacity: .8;
+        padding: 12px
+    }
+
+    .summary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+        margin: 6px 0 10px 0;
+        font-size: 13px;
+        color: #cbd5e1
+    }
+
+    .cards {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 10px
+    }
+    
+
+    .card {
+        background: var(--card);
+        border: 1px solid rgba(255,255,255,.06);
+        border-radius: 14px;
+        padding: 12px
+    }
+
+    .row1 {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px
+    }
+
+    .name .h5 {
+        font-size: 16px;
+        font-weight: 700;
+        margin: 0 0 2px
+    }
+
+    .addr {
+        font-size: 12px;
+        color: #9fb0c4
+    }
+
+    .score {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 6px
+    }
+
+    .tag.mode {
+        font-size: 11px;
+        background: #243b6b;
+        color: #9fc1ff;
+        padding: 2px 6px;
+        border-radius: 6px
+    }
+
+    .final {
+        font-size: 20px;
+        font-weight: 800;
+        color: #fff;
+        background: #18234a;
+        border-radius: 10px;
+        padding: 6px 8px;
+        min-width: 64px;
+        text-align: center
+    }
+
+    .facts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin: 10px 0;
+        color: #cbd5e1;
+        font-size: 13px
+    }
+
+    .fact .k {
+        opacity: .7;
+        margin-right: 4px
+    }
+
+    .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 4px
+    }
+
+    .details {
+        margin-top: 10px;
+        background: #0f1632;
+        border: 1px solid rgba(255,255,255,.06);
+        border-radius: 10px;
+        padding: 10px
+    }
+
+    .h6 {
+        margin: 0 0 6px 0;
+        font-size: 13px;
+        color: #cdd6e0;
+        font-weight: 700
+    }
+
+    .reviewList {
+        list-style: disc;
+        padding-left: 18px;
+        max-height: 240px;
+        overflow: auto
+    }
+
+        .reviewList li {
+            margin: 6px 0
+        }
+</style>
+
+@code {
+
+    // ============================
+    // Modelos
+    // ============================
+    static readonly System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+
+    class PlaceVM
+    {
+        public string Id { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public string FormattedAddress { get; set; } = "";
+        public double? Lat { get; set; }
+        public double? Lng { get; set; }
+        public double? Rating { get; set; }
+        public int UserRatingCount { get; set; }
+        public int? PriceLevel { get; set; }
+
+        public double DistanceMeters { get; set; }
+        public double FinalScore { get; set; } // 0..5
+
+        // sentimento
+        public double? SentimentScore { get; set; } // 0..5
+        public double Sentiment01 { get; set; }      // 0..1
+
+        // detalhes UI
+        public bool ShowDetails { get; set; }
+
+        // modo localAzure
+        public List<SimpleReview>? DetailsReviews { get; set; }  // 5 do NEW sempre mostrados no modo API
+        public List<SimpleReview>? LocalReviews { get; set; }    // 15 (NEW+LEGACY) para o modo local
+
+    }
+
+    public class SimpleReview { public string? Text { get; set; } public double? Rating { get; set; } }
+
+    // ============================
+    // Estado
+    // ============================
+    bool _ready = false;
+    bool _calculating = false;
+    string _progressText = "";
+    string? _error;
+    // long _payloadTs = 0;     // timestamp da busca atual (do popup)
+    // long _lastRunTs = 0;     // timestamp que já processei
+    // filtros/payload
+    JsonElement? _payload;
+    string _apiKey = "";
+    string _regionCode = "BR";
+    string _languageCode = "pt-BR";
+    string _textQuery = "";
+    string _queryType = "Generico";
+
+    // origem
+    double? _originLat, _originLng;
+    double _originRadiusMeters = 5000;
+
+    // filtros opcionais (para fuzzy)
+    bool _usePriceFilter = false;
+    int? _pricePref = null;
+    bool _considerProximity = false;
+
+    // sentimento
+    string _sentimentMode = "api"; // "api" | "localAzure"
+    string _sentimentApiBase = "https://localhost:7123";
+    int _sentimentQty = 30;
+    string[] _langFallbacks = new[] { "pt-BR", "en" };
+    string _azureEndpoint = "";
+    string _azureKey = "";
+
+    // resultados
+    List<PlaceVM> _places = new();
+
+    // Estado para o Runner
+    private bool _isRunnerContext; // Indica se a busca atual foi disparada pelo runner
+    private string? _currentRunId; // ID da execução atual do runner
+    private bool _runnerIsRunning = false; // Estado geral do runner
+    private int _runnerCurrentIteration = 0;
+    private int _runnerTotalIterations = 0;
+
+    // NOVO: Referência para armazenar os dados de experimento
+    List<ExperimentData> _experimentResults = new();
+
+    // Referência para receber callbacks JS -> .NET
+    private DotNetObjectReference<Index>? _selfRef;
+    //private bool _listenerAttached;
+
+    // Debounce simples para evitar rodar duas vezes em sequência
+    private DateTime _lastRunUtc = DateTime.MinValue;
+    private readonly TimeSpan _minRunInterval = TimeSpan.FromMilliseconds(600);
+    private bool TryMarkRunNow()
+    {
+        var now = DateTime.UtcNow;
+        if (now - _lastRunUtc < _minRunInterval) return false;
+        _lastRunUtc = now;
+        return true;
+    }
+    
+
+    private sealed class LastSearchDto
+    {
+        [JsonPropertyName("__runId")]
+        public string? RunId { get; set; }
+
+
+    }
+    // ============================
+    // Lifecycle
+    // ============================
+    protected override Task OnInitializedAsync()
+    {
+        
+        return Task.CompletedTask;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender )
+        {
+            _selfRef = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("placesInterop.setIndexDotNetRef", _selfRef);
+            await JS.InvokeVoidAsync("console.log", "[Index.razor] DotNetObjectReference set in interop.js.");
+            
+        }
+    }
+    // NOVO: Método para receber o comando de busca do interop.js (via contentScript)
+    [JSInvokable]
+    public async Task TriggerSearchFromInterop(JsonElement payload)
+    {
+        // Limpa o estado anterior do runner se uma nova busca simples for disparada
+        if (!payload.TryGetProperty("isRunnerContext", out var isRunnerProp) || !isRunnerProp.GetBoolean())
+        {
+            _isRunnerContext = false;
+            _currentRunId = null;
+            _runnerIsRunning = false;
+            _runnerCurrentIteration = 0;
+            _runnerTotalIterations = 0;
+        }
+
+        if (!TryMarkRunNow()) return; // Evita execuções duplicadas muito próximas
+        _runnerTotalIterations = TryGetInt(payload, "__runnerTotalIterations") ?? 0;
+        _payload = payload; // Salva o payload recebido
+        await SafeRunSearchAsync();
+    }
+    // NOVO: Método para receber o progresso do runner do interop.js (via contentScript)
+    [JSInvokable]
+    public Task UpdateRunnerProgressFromInterop(RunnerProgressPayload payload)
+    {
+        _runnerCurrentIteration = payload.Current;
+        _runnerTotalIterations = payload.Total;
+        _runnerIsRunning = payload.IsRunning;
+
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    // DTO para o payload de progresso do runner
+    public class RunnerProgressPayload
+    {
+        public int Current { get; set; }
+        public int Total { get; set; }
+        public bool IsRunning { get; set; }
+    }
+    private long _lastProcessedPayloadTs = 0; // Novo campo para rastrear o timestamp do último payload processado
+
+
+
+    // Runner e Experimentos
+
+    private Stopwatch _fuzzyProcessingStopwatch = new Stopwatch();
+    private Stopwatch _sentimentAnalysisStopwatch = new Stopwatch(); // Para medir a análise local
+    private Stopwatch _sentimentScrapingStopwatch = new Stopwatch();
+    private Stopwatch _sentimentColetadadosStopwatch = new Stopwatch();
+    private Stopwatch _sentimentAllTimeStopwatch = new Stopwatch();
+    // Variáveis temporárias para a iteração atual do runner
+    private long _currentIterationScrapingTimeMs = 0;
+    private long _currentIterationSentimentApiTimeMs = 0;
+    private long _currentIterationColetadadosTimeMs = 0;
+    private long _currentIterationFuzzyTimeMs = 0;
+    private long _currentIterationAllTimeMs = 0;    
+    private int _currentIterationReviewsCollected = 0;
+    private int _currentIterationFailedScrapings = 0;
+
+    // Campos de experimento (se vierem do payload)
+    private string _experimentId = "EXP_B";
+    private string _scenarioId = "B.1.1";
+    private int _runnerBatchSize = 2; // Ou defina como uma constante ou extraia do payload
+    private int _runnerTimeoutSeleniumS = 60; // Ou defina como uma constante ou extraia do payload
+    private async Task SafeRunSearchAsync()
+    {
+        // Stopwatch para o TEMPO TOTAL DA ITERAÇÃO
+        _sentimentAllTimeStopwatch.Restart();
+
+        try
+        {
+            // Resetar e INICIALIZAR acumuladores para a iteração atual, se for um runner
+            if (_isRunnerContext)
+            {
+                _currentIterationAllTimeMs = 0; // Resetar
+                _currentIterationScrapingTimeMs = 0;
+                _currentIterationSentimentApiTimeMs = 0;
+                _currentIterationColetadadosTimeMs = 0;
+                _currentIterationFuzzyTimeMs = 0;
+                _currentIterationReviewsCollected = 0;
+                _currentIterationFailedScrapings = 0;
+            }
+
+            // 1) Carrega o payload (agora recebido diretamente ou carregado, se for recalc)
+            // Se _payload já está definido pelo TriggerSearchFromInterop, não precisa carregar do storage
+            // Caso contrário (e.g., Recalcular), carrega.
+            if (_payload is null || _payload.Value.ValueKind != JsonValueKind.Object)
+            {
+                await CarregarDoStorage(); // Carrega a última busca salva para Recalcular
+            }
+
+            // Garante que o payload é válido antes de prosseguir
+            if (_payload is null || _payload.Value.ValueKind != JsonValueKind.Object)
+            {
+                _ready = false;
+                StateHasChanged();
+                return;
+            }
+
+            // Extrai as propriedades do runner, se existirem
+            _isRunnerContext = TryGetBool(_payload.Value, "isRunnerContext") == true;
+            _currentRunId = TryGetString(_payload.Value, "__runId");
+
+            await ExtractPayloadData(); // Novo método para extrair dados do _payload
+
+            // 2) Executa TODO o pipeline (textSearch, details, reviews, sentimento, fuzzy, ordenar)
+            await PrepararLugaresEDisparar();       // <-- método seu já existente
+
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Falha geral na busca: {ex.Message}";
+            // Em caso de erro, ainda é importante sinalizar o runner se ele estiver ativo
+            if (_isRunnerContext && !string.IsNullOrWhiteSpace(_currentRunId))
+            {
+                await JS.InvokeVoidAsync("placesInterop.markRunComplete", _currentRunId);
+            }
+        }
+       
+    }
+
+    public void Dispose() => _selfRef?.Dispose();
+
+
+
+
+    async Task Recalcular()
+    {
+        if (!_ready || _calculating) return; // Não recalcula se não estiver pronto ou já estiver calculando
+        // Para recalcular, recarrega do storage a última configuração e dispara.
+        _payload = null; // Força a recarga do storage
+        await SafeRunSearchAsync();
+    }
+
+    async Task PrepararLugaresEDisparar()
+    {
+        _error = null;
+        try
+        {
+            _sentimentColetadadosStopwatch.Restart();
+            var arr = EncontrarArrayDePlaces(_payload!.Value);
+            _places = ParsePlaces(arr);
+            CalcularDistancias();
+
+            // ordenação provisória por distância (apenas enquanto calcula)
+            _places = _places.OrderBy(p => p.DistanceMeters).ToList();
+            
+            _sentimentColetadadosStopwatch.Stop();
+            if (_isRunnerContext)
+            {
+                lock (this)
+                {
+                    _currentIterationColetadadosTimeMs = _sentimentColetadadosStopwatch.ElapsedMilliseconds;
+                }
+            }
+            await ComputeAllScoresAsync(); // define p.FinalScore e ordena
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Falha ao preparar resultados: {ex.Message}";
+            if (_isRunnerContext && !string.IsNullOrWhiteSpace(_currentRunId))
+            {
+                await JS.InvokeVoidAsync("placesInterop.markRunComplete", _currentRunId);
+            }
+        }
+    }
+    // Novo método para extrair dados do payload
+    async Task ExtractPayloadData()
+    {
+        if (_payload is null || _payload.Value.ValueKind != JsonValueKind.Object) return;
+
+        // _payloadTs = TryGetInt64(_payload!.Value, "timestamp") ?? 0; // Se ainda quiser manter
+
+        _apiKey = TryGetString(_payload.Value, "filters.apiKey") ?? "";
+        _regionCode = TryGetString(_payload.Value, "filters.regionCode") ?? "BR";
+        _languageCode = TryGetString(_payload.Value, "filters.languageCode") ?? "pt-BR";
+        _textQuery = TryGetString(_payload.Value, "filters.textQuery") ?? "";
+        _queryType = TryGetString(_payload.Value, "filters.queryType") ?? "Generico";
+
+        // origem
+        _originLat = TryGetDouble(_payload.Value, "filters.origin.latitude");
+        _originLng = TryGetDouble(_payload.Value, "filters.origin.longitude");
+        _originRadiusMeters = TryGetDouble(_payload.Value, "filters.origin.radiusMeters") ?? 5000;
+
+        // opcionais
+        _usePriceFilter = TryGetBool(_payload.Value, "filters.priceFilter.enabled") == true;
+        _pricePref = TryGetInt(_payload.Value, "filters.priceFilter.level");
+        _considerProximity = TryGetBool(_payload.Value, "filters.proximity.enabled") == true;
+
+        // sentimento
+        _sentimentMode = TryGetString(_payload.Value, "filters.sentiment.mode") ?? "api";
+        _sentimentApiBase = TryGetString(_payload.Value, "filters.sentiment.apiBase") ?? "https://localhost:7123";
+        _sentimentQty = TryGetInt(_payload.Value, "filters.sentiment.qtdReviews") ?? 30;
+
+        // langs
+        var langsEl = TryGet(_payload.Value, "filters.sentiment.langFallbacks");
+        if (langsEl is JsonElement le && le.ValueKind == JsonValueKind.Array)
+        {
+            var tmp = new List<string>();
+            foreach (var it in le.EnumerateArray())
+                if (it.ValueKind == JsonValueKind.String) tmp.Add(it.GetString()!);
+            _langFallbacks = tmp.Count > 0 ? tmp.ToArray() : new[] { "pt-BR", "en" };
+        }
+
+        _azureEndpoint = TryGetString(_payload.Value, "filters.sentiment.azureEndpoint") ?? "";
+        _azureKey = TryGetString(_payload.Value, "filters.sentiment.azureKey") ?? "";
+
+        // Runner context do payload
+        _isRunnerContext = TryGetBool(_payload.Value, "isRunnerContext") == true;
+        _currentRunId = TryGetString(_payload.Value, "__runId");
+
+        _ready = true;
+    }
+
+    static long? TryGetInt64(JsonElement obj, string path)
+    {
+        var el = TryGet(obj, path);
+        if (el is JsonElement je)
+        {
+            if (je.ValueKind == JsonValueKind.Number && je.TryGetInt64(out var v)) return v;
+            if (je.ValueKind == JsonValueKind.String && long.TryParse(je.GetString(), out var s)) return s;
+        }
+        return null;
+    }
+
+    // ============================
+    // Carga do storage
+    // ============================
+    async Task CarregarDoStorage()
+    {
+        _payload = await JS.InvokeAsync<JsonElement?>("placesInterop.loadLastSearch");
+        // Se carregado do storage, não é contexto de runner para esta carga inicial.
+        // O runner só seta _isRunnerContext e _currentRunId quando envia o payload.
+        _isRunnerContext = false;
+        _currentRunId = null;
+    }
+
+    // ============================
+    // Parsing dos lugares
+    // ============================
+    JsonElement EncontrarArrayDePlaces(JsonElement root)
+    {
+        // Tenta vários caminhos comuns
+        string[][] paths =
+        {
+            new[] { "result", "responseJson", "places" },
+            new[] { "result", "places" },
+            new[] { "responseJson", "places" },
+            new[] { "places" }
+    };
+
+        foreach (var p in paths)
+        {
+            var el = TryGet(root, string.Join('.', p));
+            if (el is JsonElement je && je.ValueKind == JsonValueKind.Array) return je;
+        }
+
+        throw new InvalidOperationException("Não foi possível localizar a lista de places no payload.");
+    }
+
+    List<PlaceVM> ParsePlaces(JsonElement arr)
+    {
+        var list = new List<PlaceVM>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            var id = TryGetString(el, "id") ?? "";
+            var name = TryGetString(el, "displayName.text") ?? "";
+            var addr = TryGetString(el, "formattedAddress") ?? "";
+
+            double? lat = TryGetDouble(el, "location.latitude");
+            double? lng = TryGetDouble(el, "location.longitude");
+
+            double? rating = TryGetDouble(el, "rating");
+            int urc = TryGetInt(el, "userRatingCount") ?? 0;
+            int? price = TryGetInt(el, "priceLevel");
+
+            if (string.IsNullOrWhiteSpace(id)) continue;
+
+            list.Add(new PlaceVM
+            {
+                Id = id,
+                DisplayName = name,
+                FormattedAddress = addr,
+                Lat = lat,
+                Lng = lng,
+                Rating = rating,
+                UserRatingCount = urc,
+                PriceLevel = price
+            });
+        }
+        return list;
+    }
+
+    // ============================
+    // Cálculos
+    // ============================
+    void CalcularDistancias()
+    {
+        if (!_originLat.HasValue || !_originLng.HasValue) return;
+        foreach (var p in _places)
+        {
+            if (p.Lat is null || p.Lng is null) { p.DistanceMeters = double.PositiveInfinity; continue; }
+            p.DistanceMeters = HaversineMeters(_originLat!.Value, _originLng!.Value, p.Lat.Value, p.Lng.Value);
+        }
+    }
+
+
+    async Task ComputeAllScoresAsync()
+    {
+        if (_calculating)
+        {
+            Console.WriteLine("ComputeAllScoresAsync já está em execução, ignorando nova chamada.");
+            return;
+        }
+
+        if (_places.Count == 0) return;
+
+        _calculating = true; _progressText = "";
+        const int batchSize = 2;
+        
+
+        // Resetar e INICIALIZAR acumuladores para a iteração atual, se for um runner
+        if (_isRunnerContext)
+        {
+            _currentIterationScrapingTimeMs = 0;
+            _currentIterationSentimentApiTimeMs = 0;
+            _currentIterationReviewsCollected = 0;
+            _currentIterationFailedScrapings = 0; // Resetar para cada iteração do runner
+            _currentIterationFuzzyTimeMs = 0;
+        }
+
+
+        for (int i = 0; i < _places.Count; i += batchSize)
+        {
+            var batch = _places.Skip(i).Take(batchSize).ToList();
+            var tasks = batch.Select(async p =>
+            {
+                // Variáveis TEMPORÁRIAS para este PlaceVM específico dentro do batch
+                long placeScrapingTime = 0;
+                long placeSentimentTime = 0;
+                int placeReviewsCollected = 0;
+                bool placeHadFailure = false; // Flag local para este lugar, para saber se incrementa o contador
+
+                try
+                {
+                    double? s = null;
+                    var _sentimentScrapingStopwatch1 = Stopwatch.StartNew();
+                    var detRaw = await JS.InvokeAsync<JsonElement[]>(
+                        "placesInterop.getNewReviewsTop5", _apiKey, p.Id, _languageCode, _regionCode);
+
+                    var reviews = new List<SimpleReview>();
+                    foreach (var el in detRaw)
+                    {
+                        if (el.ValueKind != JsonValueKind.Object) continue;
+                        string? txt = el.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+                        double? rt = el.TryGetProperty("rating", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetDouble() : (double?)null;
+                        if (!string.IsNullOrWhiteSpace(txt)) reviews.Add(new SimpleReview { Text = txt, Rating = rt });
+                    }
+                    
+                    p.DetailsReviews = reviews;
+                    _sentimentScrapingStopwatch1.Stop();
+                    placeScrapingTime = _sentimentScrapingStopwatch1.ElapsedMilliseconds;
+                    if (_sentimentMode == "api")
+                    {
+                        // ----- Modo API própria -----
+                        
+                        var resp = await JS.InvokeAsync<JsonElement>("placesInterop.fetchSentimentScore",
+                            _sentimentApiBase, _queryType, _sentimentQty, p.Id);
+                        
+
+                        if (resp.ValueKind == JsonValueKind.Object)
+                        {
+                            if (resp.TryGetProperty("api", out var apiDetails) && apiDetails.ValueKind == JsonValueKind.Object)
+                            {
+                                placeScrapingTime += TryGetInt64(apiDetails, "Tempo_Scraping_ms") ?? 0;
+                                placeSentimentTime = TryGetInt64(apiDetails, "Tempo_Analise_Sentimento_ms") ?? 0;
+                                placeReviewsCollected = TryGetInt(apiDetails, "Num_Reviews_Coletados") ?? 0;
+                                placeHadFailure = TryGetBool(apiDetails, "Falha_Scraping_Flag") ?? false; // Captura a falha do lugar
+                                s = TryGetDouble(apiDetails, "NotaFinal") ?? 0;
+                            }
+                            // if (resp.TryGetProperty("api", out var apiDetails, "NotaFinal") && apiDetails.ValueKind == JsonValueKind.Number) s = s1.GetDouble();
+                            // else if (resp.TryGetProperty("result", out var s2) && s2.ValueKind == JsonValueKind.Number) s = s2.GetDouble();
+                            else
+                            {
+                                
+                                placeHadFailure = true;
+                                s = 2.5; // Ou qualquer valor padrão que você queira para indicar falha} // Se não conseguir um score numérico, considera falha
+
+                            }
+                        }
+                        else
+                        {
+                            placeHadFailure = true; // Resposta JSON inválida também é falha
+                                    s = 2.5; // Ou qualquer valor padrão que você queira para indicar falha
+                        }
+
+                        p.LocalReviews = null;
+                    }
+                    else // localAzure
+                    {
+                        // ----- Modo Azure Local -----                    
+                        
+
+                        
+                        p.LocalReviews = reviews;
+                        placeReviewsCollected = reviews.Count;
+                        if (reviews.Count > 0 && !string.IsNullOrWhiteSpace(_azureEndpoint) && !string.IsNullOrWhiteSpace(_azureKey))
+                        {
+                            var _sentimentAnalysisStopwatch1 = Stopwatch.StartNew();
+                            var texts = reviews.Select(x => x.Text!).ToArray();
+                            var cfg = new { texts, langs = new[] { _languageCode }, tipo = _queryType, endpoint = _azureEndpoint, key = _azureKey };
+                            var res = await JS.InvokeAsync<JsonElement>("placesInterop.azureOpinionMiningScore", cfg);
+                            _sentimentAnalysisStopwatch1.Stop();
+
+                            placeSentimentTime = _sentimentAnalysisStopwatch1.ElapsedMilliseconds;
+
+                            if (res.ValueKind == JsonValueKind.Object &&
+                                res.TryGetProperty("score", out var sc) &&
+                                sc.ValueKind == JsonValueKind.Number)
+                                s = sc.GetDouble();                           
+
+                            else
+                            {
+                                s = null;
+                                placeHadFailure = true; // Azure Opinion Mining falhou em retornar um score
+                            }
+                        }
+                        else
+                        {
+                            s = null;
+                            placeHadFailure = true; // Não há reviews ou Azure não configurado = falha para este lugar
+                        }
+                    }
+
+                    p.SentimentScore = s;
+                    p.Sentiment01 = s.HasValue ? Math.Max(0, Math.Min(1, s.Value / 5.0)) : 0.5;
+
+                    var _fuzzyProcessingStopwatch1 = Stopwatch.StartNew();
+                    p.FinalScore = ComputeFuzzyFinal(p);
+                    _fuzzyProcessingStopwatch1.Stop();
+
+                    if (_isRunnerContext)
+                    {
+                        lock (this)
+                        {
+                            _currentIterationScrapingTimeMs += placeScrapingTime;
+                            _currentIterationSentimentApiTimeMs += placeSentimentTime;
+                            _currentIterationReviewsCollected += placeReviewsCollected;
+                            if (placeHadFailure) _currentIterationFailedScrapings++; // Incrementa o contador de falhas
+                            _currentIterationFuzzyTimeMs += _fuzzyProcessingStopwatch.ElapsedMilliseconds;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    //Console.Error($"Erro ao calcular score para {p.DisplayName}: {ex.Message}");
+                    p.SentimentScore = null;
+                    p.Sentiment01 = 0.5;
+                    var _fuzzyProcessingStopwatch1 = Stopwatch.StartNew();
+                    p.FinalScore = ComputeFuzzyFinal(p);
+                    _fuzzyProcessingStopwatch1.Stop();
+                    if (_isRunnerContext)
+                    {
+                        lock (this)
+                        {
+                            _currentIterationFuzzyTimeMs += (long)Math.Round(_fuzzyProcessingStopwatch1.Elapsed.TotalMilliseconds);
+                            _currentIterationFailedScrapings++; // Incrementa o contador de falhas em caso de exceção
+                        }
+                    }
+                }
+            });
+
+            await Task.WhenAll(tasks);
+            _progressText = $"{Math.Min(_places.Count, i + batch.Count)} / {_places.Count}";
+            StateHasChanged();
+        }
+        
+
+        _places = _places.OrderByDescending(p => p.FinalScore).ToList();
+        _calculating = false; _progressText = "";
+        
+        if (_isRunnerContext && !string.IsNullOrWhiteSpace(_currentRunId))
+        {
+            _sentimentAllTimeStopwatch.Stop();
+
+            _currentIterationAllTimeMs = _sentimentAllTimeStopwatch.ElapsedMilliseconds; // Capturar o tempo total da iteração
+            await JS.InvokeVoidAsync("console.log", $"[ComputeAllScoresAsync END] Preparing ExperimentData for run {_currentRunId}. Total time captured: {_currentIterationAllTimeMs}ms");
+
+                
+            _experimentResults.Add(new ExperimentData
+            {
+                ID_Experimento = _experimentId,
+                ID_Cenario = _scenarioId,
+                Num_Repeticao = _runnerCurrentIteration,
+                Modo_Sentimento = _sentimentMode,
+                Qtd_Reviews_Alvo = _sentimentQty,
+                Tempo_Total_Busca_ms = _currentIterationAllTimeMs,
+                Tempo_Scraping_ms = (_currentIterationScrapingTimeMs/batchSize),
+                Tempo_Coleta_Dados_ms = _currentIterationColetadadosTimeMs,
+                Tempo_Analise_Sentimento_ms = (_currentIterationSentimentApiTimeMs/batchSize),
+                Tempo_Processamento_Fuzzy_ms = (_currentIterationFuzzyTimeMs/batchSize),
+                Num_Reviews_Coletados = _currentIterationReviewsCollected,
+                Batch_Size = batchSize,
+                Timeout_Selenium_s = _runnerTimeoutSeleniumS,
+                Num_Falhas_Scraping = _currentIterationFailedScrapings
+            });
+
+            await JS.InvokeVoidAsync("placesInterop.markRunComplete", _currentRunId);
+
+            
+        }
+        else // Se não é um contexto de runner, garante que o estado do runner é resetado e a lista de resultados é limpa.
+        {
+            _runnerIsRunning = false;
+            _runnerCurrentIteration = 0;
+            _runnerTotalIterations = 0;
+            _experimentResults.Clear(); // Limpa se não é um runner (garante que não haja dados de execuções anteriores 'simples')
+        }
+    }
+
+
+    // ============================
+    // Fuzzy final (0..5) com pesos dinâmicos
+    // ============================
+    double ComputeFuzzyFinal(PlaceVM p)
+    {
+        // Componentes normalizados 0..1
+        double s01 = p.Sentiment01;                       // sentimento (0..1)
+        double g01 = Normalize01(p.Rating);               // google rating
+        double n01 = NormalizeReviewCount(p.UserRatingCount); // volume reviews
+        double pr01 = _usePriceFilter ? PriceMatch01(p.PriceLevel, _pricePref) : double.NaN;
+        double prox01 = _considerProximity ? Proximity01(p.DistanceMeters, _originRadiusMeters) : double.NaN;
+
+        // Pesos base
+        double wS = 0.50, wG = 0.25, wN = 0.15;
+        double wP = _usePriceFilter ? 0.06 : 0.0;
+        double wX = _considerProximity ? 0.04 : 0.0;
+
+        // Re-normaliza se algum componente estiver indisponível
+        double sum = 0;
+        double acc = 0;
+
+        void add(double w, double v)
+        {
+            if (double.IsNaN(v)) return;
+            sum += w; acc += w * v;
+        }
+
+        add(wS, s01);
+        add(wG, g01);
+        add(wN, n01);
+        if (_usePriceFilter) add(wP, pr01);
+        if (_considerProximity) add(wX, prox01);
+
+        if (sum <= 0) return 2.5; // neutro
+
+        double score01 = acc / sum;
+        return 1 + 4 * Clamp01(score01); // 0..1 → 1..5
+    }
+
+    static double Normalize01(double? s) => s is null ? 0.5 : Clamp01(s.Value / 5.0);
+
+    static double NormalizeReviewCount(int n)
+    {
+        // curva logística: 0 → 0 ; 200 → ~0.8 ; 500+ → ~1
+        double k = 0.015; // inclinação
+        return Clamp01(1 / (1 + Math.Exp(-k * (n - 200))));
+    }
+
+    static double PriceMatch01(int? price, int? pref)
+    {
+        if (!price.HasValue || !pref.HasValue) return double.NaN;
+        int d = Math.Abs(price.Value - pref.Value); // 0..3
+        return d switch { 0 => 1.0, 1 => 0.66, 2 => 0.33, _ => 0.05 };
+    }
+
+    static double Proximity01(double meters, double radius)
+    {
+        if (double.IsInfinity(meters) || double.IsNaN(meters)) return 0.0;
+        if (meters <= radius) return 1.0 - (meters / radius) * 0.2; // leve decaimento até o raio (min 0.8)
+        // penalização forte após o raio: decai rápido até ~0 em 3*raio
+        if (meters >= 3 * radius) return 0.0;
+        double t = (meters - radius) / (2 * radius); // 0..1 no intervalo (raio .. 3*raio)
+        return Clamp01(0.8 * (1 - t) * (1 - t)); // quadrático
+    }
+
+    static double Clamp01(double x) => x < 0 ? 0 : (x > 1 ? 1 : x);
+
+    // ============================
+    // UI helpers
+    // ============================
+    void ToggleDetails(PlaceVM p) => p.ShowDetails = !p.ShowDetails;
+
+    static string PriceToDollars(int? level) => level switch
+    {
+        1 => "$",
+        2 => "$$",
+        3 => "$$$",
+        4 => "$$$$",
+        _ => "—"
+    };
+
+    static string FormatKm(double meters)
+    {
+        if (double.IsInfinity(meters) || double.IsNaN(meters)) return "—";
+        if (meters < 950) return $"{meters:0} m";
+        return $"{(meters / 1000.0):0.0} km";
+    }
+
+    // ============================
+    // Math helpers
+    // ============================
+    static double HaversineMeters(double lat1, double lon1, double lat2, double lon2)
+    {
+        const double R = 6371000; // m
+        double dLat = ToRad(lat2 - lat1);
+        double dLon = ToRad(lon2 - lon1);
+        double a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2) +
+                   Math.Cos(ToRad(lat1)) * Math.Cos(ToRad(lat2)) *
+                   Math.Sin(dLon / 2) * Math.Sin(dLon / 2);
+        double c = 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a));
+        return R * c;
+    }
+    static double ToRad(double deg) => deg * Math.PI / 180.0;
+
+    // ============================
+    // JSON helpers
+    // ============================
+    static JsonElement? TryGet(JsonElement obj, string pathDot)
+    {
+        var cur = obj;
+        var parts = pathDot.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (cur.ValueKind != JsonValueKind.Object) return null;
+            if (!cur.TryGetProperty(parts[i], out var next)) return null;
+            cur = next;
+        }
+        return cur;
+    }
+
+    static string? TryGetString(JsonElement obj, string path) =>
+        TryGet(obj, path) is JsonElement el && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+
+    static int? TryGetInt(JsonElement obj, string path)
+    {
+        var el = TryGet(obj, path);
+        if (el is JsonElement je)
+        {
+            if (je.ValueKind == JsonValueKind.Number && je.TryGetInt32(out var v)) return v;
+            if (je.ValueKind == JsonValueKind.String && int.TryParse(je.GetString(), out var s)) return s;
+        }
+        return null;
+    }
+
+    static double? TryGetDouble(JsonElement obj, string path)
+    {
+        var el = TryGet(obj, path);
+        if (el is JsonElement je)
+        {
+            if (je.ValueKind == JsonValueKind.Number && je.TryGetDouble(out var v)) return v;
+            if (je.ValueKind == JsonValueKind.String && double.TryParse(je.GetString(), System.Globalization.NumberStyles.Float, inv, out var s)) return s;
+        }
+        return null;
+    }
+
+    static bool? TryGetBool(JsonElement obj, string path)
+    {
+        var el = TryGet(obj, path);
+        if (el is JsonElement je)
+        {
+            if (je.ValueKind == JsonValueKind.True) return true;
+            if (je.ValueKind == JsonValueKind.False) return false;
+            if (je.ValueKind == JsonValueKind.String && bool.TryParse(je.GetString(), out var b)) return b;
+        }
+        return null;
+    }
+    public class ExperimentData
+    {
+        public string Timestamp { get; set; } = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss");
+        public string ID_Experimento { get; set; } = "";
+        public string ID_Cenario { get; set; } = "";
+        public int Num_Repeticao { get; set; }
+        public string Modo_Sentimento { get; set; } = "";
+        public int Qtd_Reviews_Alvo { get; set; }
+        public long Tempo_Total_Busca_ms { get; set; }
+        public long Tempo_Scraping_ms { get; set; }
+        public long Tempo_Coleta_Dados_ms { get; set; } // Ajustar se necessário, baseando-se no que 'Tempo_Analise_Sentimento_ms' representa
+        public long Tempo_Analise_Sentimento_ms { get; set; }
+        public long Tempo_Processamento_Fuzzy_ms { get; set; } // Você precisará calcular isso
+        public int Num_Reviews_Coletados { get; set; }
+        public int Batch_Size { get; set; } // Pode ser uma constante ou vir do payload
+        public int Timeout_Selenium_s { get; set; } // Virá das opções ou do payload
+        public int Num_Falhas_Scraping { get; set; }
+
+        public string ToCsvString()
+        {
+            // Garante que o separador de lista (vírgula) não quebre campos com vírgulas
+            // E que valores booleanos sejam representados como 0 ou 1
+            return $"{Timestamp},{ID_Experimento},{ID_Cenario},{Num_Repeticao},{Modo_Sentimento}," +
+                   $"{Qtd_Reviews_Alvo},{Tempo_Total_Busca_ms},{Tempo_Scraping_ms},{Tempo_Coleta_Dados_ms}," +
+                   $"{Tempo_Analise_Sentimento_ms},{Tempo_Processamento_Fuzzy_ms},{Num_Reviews_Coletados}," +
+                   $"{Batch_Size},{Timeout_Selenium_s},{Num_Falhas_Scraping}";
+        }
+
+        public static string GetCsvHeader()
+        {
+            return "Timestamp,ID_Experimento,ID_Cenario,Num_Repeticao,Modo_Sentimento,Qtd_Reviews_Alvo,Tempo_Total_Busca_ms,Tempo_Scraping_ms,Tempo_Coleta_Dados_ms,Tempo_Analise_Sentimento_ms,Tempo_Processamento_Fuzzy_ms,Num_Reviews_Coletados,Batch_Size,Timeout_Selenium_s,Num_Falhas_Scraping";
+        }
+    }
+   
+    [JSInvokable]
+    public async Task ExportAndClearExperimentResults()
+    {
+        //await JS.InvokeVoidAsync("console.log", "[Index.razor] ExportAndClearExperimentResults foi chamado.");
+
+        if (_experimentResults.Any())
+        {
+            var header = ExperimentData.GetCsvHeader();
+            var lines = _experimentResults.Select(d => d.ToCsvString()).ToList();
+            var csvContent = new StringBuilder();
+            csvContent.AppendLine(header);
+            foreach (var line in lines)
+            {
+                csvContent.AppendLine(line);
+            }
+
+            var filename = $"experimento_{_experimentId}_{DateTime.Now:yyyyMMdd_HHmmss}.csv";
+
+            // Chamar o novo método JS para download
+            await JS.InvokeVoidAsync("placesInterop.exportExperimentResults", filename, csvContent.ToString());
+
+            _experimentResults.Clear(); // Limpa a lista após o download
+            await JS.InvokeVoidAsync("console.log", "[Index.razor] Resultados de experimento exportados e lista limpa.");
+        }
+        else
+        {
+            await JS.InvokeVoidAsync("console.log", "[Index.razor] Nenhuns resultados de experimento para exportar.");
+        }
+    }
+
+}

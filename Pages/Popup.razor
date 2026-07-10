@@ -1,0 +1,449 @@
+﻿@page "/popup.html"
+@using GoogleMapsSorter.Utils
+@using System.Text.Json
+@inject IJSRuntime JS
+@inject NavigationManager NavManager
+<div class="row">
+    <h3 style="margin:0 0 8px 0">Places Sorter </h3>
+
+    <label>API Key</label>
+    <input type="password" class="form-control"
+           @bind="ApiKey" autocomplete="new-password" spellcheck="false" />
+
+    <label>O que você procura?</label>
+    <input @bind="TextQuery" placeholder="Ex.: pizzaria" />
+
+    <div class="grid-2">
+        <div>
+            <label>Região (regionCode)</label>
+            <input @bind="RegionCode" placeholder="BR" />
+        </div>
+        <div>
+            <label>Idioma (languageCode)</label>
+            <input @bind="LanguageCode" placeholder="pt-BR" />
+        </div>
+    </div>
+
+    <label>Centro do Maps (obrigatório) — raio 5 km</label>
+    <div class="grid-2">
+        <div>
+            <label>Latitude</label>
+            <input @bind="LatStr" placeholder="-19.9" readonly />
+        </div>
+        <div>
+            <label>Longitude</label>
+            <input @bind="LngStr" placeholder="-43.9" readonly />
+        </div>
+    </div>
+
+    <div style="display:flex; gap:8px; margin-top:8px">
+        <button class="btn" @onclick="CapturarDoMaps" disabled="@_busy">Usar centro do Maps</button>
+        <span class="small">@_capturaMsg</span>
+    </div>
+
+    <label style="margin-top:12px">Filtros opcionais</label>
+    <div class="grid-2" style="align-items:end">
+        <div>
+            <label><input type="checkbox" @bind="UsePriceFilter" /> Filtrar por preço (1–4)</label>
+            <select @bind="PriceLevelPref" disabled="@(!UsePriceFilter)" style="margin-top:6px">
+                <option value="">Escolha…</option>
+                <option value="1">1 — barato</option>
+                <option value="2">2 — moderado</option>
+                <option value="3">3 — caro</option>
+                <option value="4">4 — muito caro</option>
+            </select>
+        </div>
+
+        <div>
+            <label><input type="checkbox" @bind="ConsiderProximity" /> Considerar proximidade</label>
+            <div class="small" style="color:#64748b">Usado na nota fuzzy.</div>
+        </div>
+    </div>
+
+    <h4 style="margin-top:14px">Sentimento</h4>
+    <div class="grid-2">
+        <div>
+            <label>Modo</label>
+            <select @bind="SentimentMode">
+                <option value="api">API (Selenium + Azure)</option>
+                <option value="localAzure">Google API (Places + Azure)</option>
+            </select>
+        </div>
+
+        @if (SentimentMode == "api")
+        {
+            <div>
+                <label>Qtd. reviews (API)</label>
+                <select @bind="SentimentQty">
+                    <option value="10">10</option>
+                    <option value="30">30</option>
+                    <option value="60">60</option>
+                </select>
+            </div>
+        }
+        else
+        {
+            <div>
+               
+                <div class="small" style="color:#64748b">Coleta em Places New + Legacy;</div>
+            </div>
+        }
+    </div>
+
+    @if (SentimentMode == "api")
+    {
+        <div class="row">
+            <label>Base da API</label>
+            <input type="password" class="form-control" @bind="SentimentApiBase" autocomplete="new-password" spellcheck="false" />
+        </div>
+    }
+    else
+    {
+        <div class="grid-2">
+            <div>
+                <label>Azure Endpoint</label>
+                <input type="password" class="form-control"
+                       @bind="AzureEndpoint" autocomplete="new-password" spellcheck="false" />
+            </div>
+            <div>
+                <label>Azure Key</label>
+                <input type="password" class="form-control"
+                       @bind="AzureKey" autocomplete="new-password" spellcheck="false" />
+            </div>
+        </div>
+    }
+
+    <div style="display:flex; gap:8px; margin-top:12px">
+        <button class="btn btn-primary" @onclick="Buscar" disabled="@(_busy || !CoordenadasOk)">Buscar</button>
+        <button class="btn" @onclick="Limpar" disabled="@_busy">Limpar</button>
+    </div>
+    <div style="margin-top:12px">
+        <label style="display:block;margin-bottom:6px">Runner (executar N vezes em sequência)</label>
+        <input type="number" min="1" step="1" style="width:80px"
+               @bind="TotalIterations" />
+        <button class="btn btn-primary" @onclick="RodarSequencial" disabled="@IsRunning">
+            Rodar @TotalIterations x
+        </button>
+
+        
+    </div>
+
+
+    @if (!string.IsNullOrWhiteSpace(_msg))
+    {
+        <div class="small" style="margin-top:6px">@_msg</div>
+    }
+    @if (_lastError is not null)
+    {
+        <details style="margin-top:8px" open><summary>Erro</summary><pre>@_lastError</pre></details>
+    }
+    @if (_debugPreview is not null)
+    {
+        <details style="margin-top:8px"><summary>Debug</summary><pre>@_debugPreview</pre></details>
+    }
+</div>
+
+<style>
+    .row {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin: 8px 0
+    }
+
+    .grid-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px
+    }
+
+    .btn {
+        padding: 8px 12px;
+        border-radius: 8px;
+        cursor: pointer;
+        border: 0;
+        background: #e5e7eb
+    }
+
+    .btn-primary {
+        background: #2563eb;
+        color: #fff
+    }
+
+    .small {
+        font-size: 12px;
+        color: #6b7280
+    }
+</style>
+
+@code {
+    // Básicos
+    string ApiKey { get; set; } = "API KEY GOOGLE MAPS API";
+    string TextQuery { get; set; } = "Restaurante";
+    string RegionCode { get; set; } = "BR";
+    string LanguageCode { get; set; } = "pt-BR";
+
+    // Centro + raio
+    string LatStr { get; set; } = "-19.9329347";
+    string LngStr { get; set; } = "-43.9366657";
+    const int RadiusMeters = 5000;
+
+    // Filtros (fuzzy)
+    bool UsePriceFilter { get; set; } = false;
+    int? PriceLevelPref { get; set; } = null;
+    bool ConsiderProximity { get; set; } = false;
+
+    // Sentimento
+    string SentimentMode { get; set; } = "api"; // "api" | "localAzure"
+    int SentimentQty { get; set; } = 30;
+    string SentimentApiBase { get; set; } = "https://localhost:7123";
+
+    // Local (Azure)
+    string LangFallbacksStr { get; set; } = "pt-BR";
+    string AzureEndpoint { get; set; } = "AZURE ENDPOINT";
+    string AzureKey { get; set; } = "AZURE KEY";
+
+    // estado
+    bool _busy;
+    string? _msg, _lastError, _debugPreview, _capturaMsg;
+
+    // ---- estado do runner (apenas visual) ----
+    private int TotalIterations { get; set; } = 30;
+    private int CurrentIteration { get; set; } = 0;
+    private bool IsRunning { get; set; } = false;
+    private double Percent => TotalIterations == 0 ? 0 : (100.0 * CurrentIteration / TotalIterations);
+
+    // handler que o JS retorna para conseguirmos dar unsubscribe depois
+    private object _progressHandler;
+    // private DotNetObjectReference<Popup> _selfRef;
+    // protected override void OnInitialized()
+    // {
+    //     _selfRef = DotNetObjectReference.Create(this);
+    // }
+    async Task RodarSequencial()
+    {
+        try
+        {
+            IsRunning = true;
+            CurrentIteration = 0;
+            StateHasChanged();
+
+            // (1) Opcional: garantir content scripts injetados (mantém igual)
+            var contentScriptReady = await JS.InvokeAsync<bool>("placesInterop.ensureContentScript");
+            if (!contentScriptReady)
+                throw new InvalidOperationException("Não foi possível injetar os scripts na aba do Maps.");
+
+            // (2) MONTA o payload ATUAL (mesma lógica do Buscar)
+            _busy = true; _msg = null; _lastError = null; _debugPreview = null;
+            
+                if (string.IsNullOrWhiteSpace(ApiKey)) throw new InvalidOperationException("Informe a API Key.");
+                if (string.IsNullOrWhiteSpace(TextQuery)) throw new InvalidOperationException("Informe o que deseja buscar.");
+                if (!CoordenadasOk) throw new InvalidOperationException("Capture o centro do Maps (lat/lng).");
+
+                if (SentimentMode == "localAzure")
+                {
+                    if (string.IsNullOrWhiteSpace(AzureEndpoint) || string.IsNullOrWhiteSpace(AzureKey))
+                        throw new InvalidOperationException("Informe Azure Endpoint e Azure Key para o modo Local (Azure).");
+                }
+
+                double lat = double.Parse(LatStr, System.Globalization.CultureInfo.InvariantCulture);
+                double lng = double.Parse(LngStr, System.Globalization.CultureInfo.InvariantCulture);
+
+                var locationBias = new
+                {
+                    circle = new { center = new { latitude = lat, longitude = lng }, radius = RadiusMeters }
+                };
+
+                var resp = await JS.InvokeAsync<object>("placesInterop.textSearchPaged", ApiKey, new
+                {
+                    textQuery = TextQuery,
+                    regionCode = RegionCode,
+                    languageCode = LanguageCode,
+                    locationBias,
+                    maxResults = 20
+                });
+
+                var opts = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+                _debugPreview = System.Text.Json.JsonSerializer.Serialize<object>(resp, opts);
+
+                var queryType = QueryClassifier.Classify(TextQuery).ToString();
+                var langs = LangFallbacksStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+                var payload = new
+                {
+                    filters = new
+                    {
+                        apiKey = ApiKey,
+                        textQuery = TextQuery,
+                        regionCode = RegionCode,
+                        languageCode = LanguageCode,
+                        locationBias,
+                        origin = new { latitude = (double?)lat, longitude = (double?)lng, radiusMeters = RadiusMeters },
+
+                        priceFilter = new { enabled = UsePriceFilter, level = PriceLevelPref },
+                        proximity = new { enabled = ConsiderProximity },
+
+                        sentiment = new
+                        {
+                            mode = SentimentMode,            // "api" | "localAzure"
+                            apiBase = SentimentApiBase,      // se mode=api
+                            qtdReviews = SentimentQty,       // se mode=api
+                            langFallbacks = langs,           // se localAzure
+                            azureEndpoint = AzureEndpoint,   // se localAzure
+                            azureKey = AzureKey              // se localAzure
+                        },
+
+                        queryType = queryType
+                    },
+                    timestamp = DateTimeOffset.Now.ToUnixTimeSeconds(),
+                    result = resp
+                };
+
+            // (3) Abre o painel e dispara o RUNNER no background com este payload
+            await JS.InvokeVoidAsync("placesInterop.askOpenPanel");
+            var resp1 = await JS.InvokeAsync<object>("placesInterop.startBackgroundRunner", payload, TotalIterations, 2000);
+
+            // Obs.: o progresso será exibido no Index.razor (iframe).
+            _msg = $"Runner iniciado: {TotalIterations} iterações. Você pode fechar o popup.";
+        }
+        catch (Exception ex)
+        {
+            _lastError = ex.Message;
+        }
+        finally
+        {
+            IsRunning = false;
+            StateHasChanged();
+        }
+    }
+
+    // Chamado pelo JS a cada conclusão de iteração (storage.onChanged -> subscribeRunnerProgress)
+    // [JSInvokable]
+    // public Task OnRunnerTick(string runId)
+    // {
+    //     CurrentIteration++;
+    //     if (CurrentIteration > TotalIterations) CurrentIteration = TotalIterations;
+    //     StateHasChanged();
+    //     return Task.CompletedTask;
+    // }
+    bool CoordenadasOk =>
+      double.TryParse(LatStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _)
+      && double.TryParse(LngStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) {
+
+            await CapturarDoMaps(); 
+            StateHasChanged(); }
+    }
+
+    async Task CapturarDoMaps()
+    {
+        _capturaMsg = null;
+        try
+        {
+            var center = await JS.InvokeAsync<System.Text.Json.JsonElement?>("placesInterop.getMapCenterFromActiveTab");
+            if (center is null || center.Value.ValueKind != System.Text.Json.JsonValueKind.Object)
+            { _capturaMsg = "Abra o Google Maps e posicione o mapa."; return; }
+
+            if (center.Value.TryGetProperty("lat", out var latEl) && latEl.TryGetDouble(out var lat) &&
+                center.Value.TryGetProperty("lng", out var lngEl) && lngEl.TryGetDouble(out var lng))
+            {
+                LatStr = lat.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                LngStr = lng.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                _capturaMsg = "Coordenadas capturadas do Maps.";
+            }
+            else _capturaMsg = "Não foi possível ler lat/lng.";
+        }
+        catch (Exception ex) { _capturaMsg = $"Falha: {ex.Message}"; }
+    }
+
+    async Task Buscar()
+    {
+        _busy = true; _msg = null; _lastError = null; _debugPreview = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(ApiKey)) throw new InvalidOperationException("Informe a API Key.");
+            if (string.IsNullOrWhiteSpace(TextQuery)) throw new InvalidOperationException("Informe o que deseja buscar.");
+            if (!CoordenadasOk) throw new InvalidOperationException("Capture o centro do Maps (lat/lng).");
+
+            if (SentimentMode == "localAzure")
+            {
+                if (string.IsNullOrWhiteSpace(AzureEndpoint) || string.IsNullOrWhiteSpace(AzureKey))
+                    throw new InvalidOperationException("Informe Azure Endpoint e Azure Key para o modo Local (Azure).");
+            }
+
+            double lat = double.Parse(LatStr, System.Globalization.CultureInfo.InvariantCulture);
+            double lng = double.Parse(LngStr, System.Globalization.CultureInfo.InvariantCulture);
+
+            var locationBias = new
+            {
+                circle = new { center = new { latitude = lat, longitude = lng }, radius = RadiusMeters }
+            };
+
+            var resp = await JS.InvokeAsync<object>("placesInterop.textSearchPaged", ApiKey, new
+            {
+                textQuery = TextQuery,
+                regionCode = RegionCode,
+                languageCode = LanguageCode,
+                locationBias,
+                maxResults = 20
+            });
+
+            var opts = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+            _debugPreview = System.Text.Json.JsonSerializer.Serialize<object>(resp, opts);
+
+            var queryType = QueryClassifier.Classify(TextQuery).ToString();
+            var langs = LangFallbacksStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            var payload = new
+            {
+                filters = new
+                {
+                    apiKey = ApiKey,
+                    textQuery = TextQuery,
+                    regionCode = RegionCode,
+                    languageCode = LanguageCode,
+                    locationBias,
+                    origin = new { latitude = (double?)lat, longitude = (double?)lng, radiusMeters = RadiusMeters },
+
+                    priceFilter = new { enabled = UsePriceFilter, level = PriceLevelPref },
+                    proximity = new { enabled = ConsiderProximity },
+
+                    sentiment = new
+                    {
+                        mode = SentimentMode,            // "api" | "localAzure"
+                        apiBase = SentimentApiBase,      // se mode=api
+                        qtdReviews = SentimentQty,       // se mode=api
+                        langFallbacks = langs,           // se localAzure
+                        azureEndpoint = AzureEndpoint,   // se localAzure
+                        azureKey = AzureKey              // se localAzure
+                    },
+
+                    queryType = queryType
+                },
+                timestamp = DateTimeOffset.Now.ToUnixTimeSeconds(),
+                result = resp
+            };
+
+            await JS.InvokeVoidAsync("placesInterop.askOpenPanel");
+            await Task.Delay(40);
+            await JS.InvokeVoidAsync("placesInterop.saveLastSearch", payload);
+            //await JS.InvokeVoidAsync("placesInterop.setShouldCompute", true);
+            await JS.InvokeVoidAsync("placesInterop.triggerSearchInIframe", payload);
+            _msg = "Busca feita. Calculando notas no painel…";
+        }
+        catch (Exception ex) { _lastError = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    void Limpar()
+    {
+        TextQuery = ""; LatStr = ""; LngStr = "";
+        _msg = null; _lastError = null; _debugPreview = null;
+        UsePriceFilter = false; PriceLevelPref = null; ConsiderProximity = false;
+        SentimentMode = "api"; SentimentQty = 30; SentimentApiBase = "https://localhost:7123";
+        LangFallbacksStr = "pt-BR"; AzureEndpoint = ""; AzureKey = "";
+    }
+}

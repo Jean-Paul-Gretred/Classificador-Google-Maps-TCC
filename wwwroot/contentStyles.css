@@ -1,0 +1,33 @@
+﻿#places-sorter-toggle {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 2147483647;
+    padding: 10px 14px;
+    border-radius: 999px;
+    border: 0;
+    background: #2563eb;
+    color: #fff;
+    font-weight: 600;
+    box-shadow: 0 4px 16px rgba(0,0,0,.2);
+    cursor: pointer;
+}
+
+#places-sorter-iframe {
+    position: fixed;
+    right: 16px;
+    bottom: 64px;
+    width: clamp(520px, 50vw, 900px);
+    height: min(78vh, 820px);
+    border: 0;
+    border-radius: 14px;
+    z-index: 2147483646;
+    box-shadow: 0 20px 50px rgba(0,0,0,.35);
+    display: none;
+    background: #fff;
+}
+@media (min-width: 840px) {
+    .cards {
+        grid-template-columns: 1fr 1fr;
+    }
+}
