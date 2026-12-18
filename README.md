@@ -1,4 +1,4 @@
-# Google Maps Sorter — TCC
+# Classificador de Estabelecimentos no Google Maps — TCC
 
 Extensão de navegador em Blazor WebAssembly para classificação de estabelecimentos e análise de avaliações.
 
